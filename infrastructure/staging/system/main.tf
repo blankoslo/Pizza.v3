@@ -39,7 +39,7 @@ resource "heroku_app" "backend" {
 resource "heroku_app" "bot" {
   name = "${var.prefix}-${var.environment}-bot"
   region = "eu"
-  stack = "heroku-22"
+  stack = "heroku-26"
 
   organization {
     name = var.heroku_team_name
@@ -82,7 +82,7 @@ resource "heroku_app_config_association" "config_backend_association" {
 resource "heroku_app" "frontend" {
   name = "${var.prefix}-${var.environment}-frontend"
   region = "eu"
-  stack = "heroku-22"
+  stack = "heroku-26"
 
   acm = true
 
