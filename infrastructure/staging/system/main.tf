@@ -11,7 +11,7 @@ resource "heroku_domain" "blank_backend" {
 resource "heroku_app" "backend" {
   name = "${var.prefix}-${var.environment}-backend"
   region = "eu"
-  stack = "heroku-22"
+  stack = "heroku-26"
 
   organization {
     name = var.heroku_team_name
