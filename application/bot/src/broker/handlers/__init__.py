@@ -1,6 +1,8 @@
 import json
+import logging
 from marshmallow import Schema
 from src.broker.schemas.message import MessageSchema
+from src.injector import injector
 
 class MessageHandler:
     handlers = {}
@@ -33,11 +35,16 @@ class MessageHandler:
             handler['func']()
 
 def on_message(channel, method, properties, body):
-    msg = body.decode('utf8')
-    schema = MessageSchema()
-    message = schema.load(json.loads(msg))
+    # Messages are auto-acked, so a failing message is dropped. Catch everything here,
+    # otherwise one bad message (e.g. a schema mismatch during a deploy) kills the consumer thread
+    try:
+        msg = body.decode('utf8')
+        schema = MessageSchema()
+        message = schema.load(json.loads(msg))
 
-    MessageHandler.process_message(message)
+        MessageHandler.process_message(message)
+    except Exception:
+        injector.get(logging.Logger).exception("Failed to process broker message: %s", body)
 
 # DO NOT REMOVE: Import handlers to initialize them
 # ALSO DO NOT MOVE: having it at the bottom stops circular imports

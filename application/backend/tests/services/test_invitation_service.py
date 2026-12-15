@@ -278,6 +278,7 @@ class TestInvitationServiceSuit:
         def unfinalize_event_side_effect(id):
             if id == event.id:
                 event.finalized = False
+                event.previously_finalized = True
                 db.session.commit()
                 return True
             return False
@@ -301,6 +302,7 @@ class TestInvitationServiceSuit:
         # Assert
         assert test_invitation.rsvp is RSVP.not_attending
         assert test_event.finalized is False
+        unfinalize_event.assert_called_once_with(event.id)
         mock_broker.send.assert_called()
         assert len(mock_broker.send.call_args_list) == 2
         withdrew_message = mock_broker.send.call_args_list[0].kwargs['body']
@@ -309,14 +311,14 @@ class TestInvitationServiceSuit:
         assert withdrew_message['payload']['slack_ids'] == [invitation1.slack_id]
         assert mock_broker.send.call_args_list[1].kwargs['body']['type'] == 'updated_invitation'
 
-    def _setup_replacement_scenario(self, mocker, db, team_id, restaurant, slack_users, event_service_mock, restaurant_service_mock, attending, unanswered, people_per_event=3, previously_finalized=True):
-        # An event that was full, but has since lost someone
+    def _setup_replacement_scenario(self, mocker, db, team_id, restaurant, slack_users, event_service_mock, restaurant_service_mock, attending, unanswered, people_per_event=3, previously_finalized=True, finalized=False):
+        # By default an event that was full, but has since lost someone
         event = Event(
             time=datetime.today() + timedelta(days=1),
             restaurant_id=restaurant.id,
             people_per_event=people_per_event,
             slack_organization_id=team_id,
-            finalized=False,
+            finalized=finalized,
             previously_finalized=previously_finalized,
         )
         db.session.add(event)
@@ -356,7 +358,37 @@ class TestInvitationServiceSuit:
         assert withdrew_message['type'] == 'user_withdrew_after_finalization'
         assert withdrew_message['payload']['is_first_withdrawal'] is False
         assert withdrew_message['payload']['slack_id'] == invitations[1].slack_id
+        assert withdrew_message['payload']['slack_ids'] == [invitations[0].slack_id]
         assert mock_broker.send.call_args_list[1].kwargs['body']['type'] == 'updated_invitation'
+
+    def test_update_invitation_status_withdraw_after_refill(self, mocker, db, slack_organizations, slack_users, restaurants, event_service_mock, restaurant_service_mock, mock_broker, invitation_service):
+        # The event was full, lost someone, got full again, and now loses someone again
+        team_id = slack_organizations[0].team_id
+        event, invitations = self._setup_replacement_scenario(
+            mocker, db, team_id, restaurants.get(team_id)[0], slack_users.get(team_id),
+            event_service_mock, restaurant_service_mock, attending=2, unanswered=0, people_per_event=2, finalized=True
+        )
+
+        invitation_service.update_invitation_status(event_id=event.id, user_id=invitations[1].slack_id, rsvp=RSVP.not_attending)
+
+        event_service_mock.unfinalize_event.assert_called_once_with(event.id)
+        withdrew_message = mock_broker.send.call_args_list[0].kwargs['body']
+        assert withdrew_message['type'] == 'user_withdrew_after_finalization'
+        assert withdrew_message['payload']['is_first_withdrawal'] is True
+
+    def test_update_invitation_status_decline_previously_finalized(self, mocker, db, slack_organizations, slack_users, restaurants, event_service_mock, restaurant_service_mock, mock_broker, invitation_service):
+        # Declining an invitation that was never accepted is not a withdrawal
+        team_id = slack_organizations[0].team_id
+        event, invitations = self._setup_replacement_scenario(
+            mocker, db, team_id, restaurants.get(team_id)[0], slack_users.get(team_id),
+            event_service_mock, restaurant_service_mock, attending=1, unanswered=1
+        )
+
+        invitation_service.update_invitation_status(event_id=event.id, user_id=invitations[1].slack_id, rsvp=RSVP.not_attending)
+
+        event_service_mock.unfinalize_event.assert_not_called()
+        assert len(mock_broker.send.call_args_list) == 1
+        assert mock_broker.send.call_args_list[0].kwargs['body']['type'] == 'updated_invitation'
 
     def test_update_invitation_status_withdraw_never_finalized(self, mocker, db, slack_organizations, slack_users, restaurants, event_service_mock, restaurant_service_mock, mock_broker, invitation_service):
         team_id = slack_organizations[0].team_id

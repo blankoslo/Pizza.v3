@@ -6,8 +6,8 @@ from src.api.slack_api import SlackApi
 
 @MessageHandler.handle('finalization', FinalizationEventEventSchema)
 def finalize_event(event: dict):
-    # Withdrawals and replacements are announced by their own handlers,
-    # so only the first finalization of an event gets a message here
+    # Withdrawals and replacements are announced by their own handlers, so only the first
+    # finalization of an event gets a message here. An older backend may still send is_finalized=False
     if not event['is_finalized']:
         return
     with injector.get(BotApi) as ba:
