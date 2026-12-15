@@ -13,6 +13,7 @@ from app.services.broker import BrokerService
 from app.models.invitation_schema import InvitationSchema, InvitationUpdateSchema, InvitationQueryArgsSchema
 from app.services.broker.schemas.finalization_event_event import FinalizationEventEventSchema
 from app.services.broker.schemas.user_withdrew_after_finalization_event import UserWithdrewAfterFinalizationEventSchema
+from app.services.broker.schemas.user_joined_after_withdrawal_event import UserJoinedAfterWithdrawalEventSchema
 from app.services.broker.schemas.updated_invitation_event import UpdatedInvitationEventSchema
 
 class InvitationService:
@@ -149,16 +150,25 @@ class InvitationService:
             return None
 
     def _withdraw_invitation(self, rsvp, invitation, event):
+        # Read these before unfinalizing, which may mutate the same event instance
+        is_first_withdrawal = event.finalized
+        was_ever_finalized = event.finalized or event.previously_finalized
         # Update invitation to not attending
         updated_invitation = self._update_invitation({'rsvp': rsvp}, invitation)
-        if event.finalized:
+        # Only announce withdrawals for events that have been full at some point
+        if was_ever_finalized:
             restaurant = self.restaurant_service.get_by_id(event.restaurant_id)
             attending_users = [user[0] for user in InvitationRepository.get_attending_users(event.id)]
+            if is_first_withdrawal:
+                # Mark event as unfinalized
+                self.event_service.unfinalize_event(event.id)
             # Publish event that user withdrew after finalization
             queue_event_schema = UserWithdrewAfterFinalizationEventSchema()
             queue_event = queue_event_schema.load({
                 'event_id': updated_invitation.event_id,
                 'slack_id': updated_invitation.slack_id,
+                'slack_ids': attending_users,
+                'is_first_withdrawal': is_first_withdrawal,
                 'timestamp': event.time.isoformat(),
                 'restaurant_name': restaurant.name,
                 'team_id': event.slack_organization_id,
@@ -166,21 +176,6 @@ class InvitationService:
                 'channel_id': event.slack_organization.channel_id
             })
             BrokerService.publish("user_withdrew_after_finalization", queue_event)
-            # Mark event as unfinalized
-            self.event_service.unfinalize_event(event.id)
-            # Publish event that event is unfinalized
-            queue_event_schema = FinalizationEventEventSchema()
-            queue_event = queue_event_schema.load({
-                'is_finalized': False,
-                'event_id': event.id,
-                'timestamp': event.time.isoformat(),
-                'restaurant_name': restaurant.name,
-                'slack_ids': attending_users,
-                'team_id': event.slack_organization.team_id,
-                'bot_token': event.slack_organization.access_token,
-                'channel_id': event.slack_organization.channel_id
-            })
-            BrokerService.publish("finalization", queue_event)
         return updated_invitation
 
     def _accept_invitation(self, invitation, event):
@@ -188,19 +183,36 @@ class InvitationService:
         if event.finalized:
             return None
 
+        previously_finalized = event.previously_finalized
         updated_invitation = self._update_invitation(
             {'rsvp': RSVP.attending},
             invitation
         )
         was_finalized = self.event_service.finalize_event_if_complete(invitation.event_id)
+        if previously_finalized:
+            # Someone withdrew from a full event earlier, so announce the replacement
+            event = self.event_service.get_by_id(invitation.event_id)
+            restaurant = self.restaurant_service.get_by_id(event.restaurant_id)
+            attending_count = len(InvitationRepository.get_attending_users(event.id))
+            queue_event_schema = UserJoinedAfterWithdrawalEventSchema()
+            queue_event = queue_event_schema.load({
+                'event_id': event.id,
+                'slack_id': updated_invitation.slack_id,
+                'missing_count': max(event.people_per_event - attending_count, 0),
+                'timestamp': event.time.isoformat(),
+                'restaurant_name': restaurant.name,
+                'team_id': event.slack_organization.team_id,
+                'bot_token': event.slack_organization.access_token,
+                'channel_id': event.slack_organization.channel_id
+            })
+            BrokerService.publish("user_joined_after_withdrawal", queue_event)
         # Publish event that event is finalized
-        if was_finalized:
+        elif was_finalized:
             event = self.event_service.get_by_id(invitation.event_id)
             restaurant = self.restaurant_service.get_by_id(event.restaurant_id)
             queue_event_schema = FinalizationEventEventSchema()
             queue_event = queue_event_schema.load({
                 'is_finalized': True,
-                'is_refinalization': event.previously_finalized,
                 'event_id': event.id,
                 'timestamp': event.time.isoformat(),
                 'restaurant_name': restaurant.name,

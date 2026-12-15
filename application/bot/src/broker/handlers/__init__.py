@@ -43,6 +43,7 @@ def on_message(channel, method, properties, body):
 # ALSO DO NOT MOVE: having it at the bottom stops circular imports
 import src.broker.handlers.finalization
 import src.broker.handlers.user_withdrew_after_finalization
+import src.broker.handlers.user_joined_after_withdrawal
 import src.broker.handlers.deleted_event
 import src.broker.handlers.updated_event
 import src.broker.handlers.updated_invitation
