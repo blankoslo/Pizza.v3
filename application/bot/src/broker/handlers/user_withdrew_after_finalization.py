@@ -10,6 +10,8 @@ def withdraw_invitation(event: dict):
         slack_client = SlackApi(token = event['bot_token'])
         ba.send_user_withdrew_after_finalization(
             user_id=event['slack_id'],
+            remaining_user_ids=event['slack_ids'],
+            is_first_withdrawal=event['is_first_withdrawal'],
             timestamp=event['timestamp'],
             restaurant_name=event['restaurant_name'],
             channel_id=event['channel_id'],

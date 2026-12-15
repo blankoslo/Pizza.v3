@@ -323,7 +323,7 @@ class BotApi:
             }
         )
 
-    def send_event_finalized(self, timestamp, restaurant_name, slack_ids, channel_id, slack_client, is_refinalization=False):
+    def send_event_finalized(self, timestamp, restaurant_name, slack_ids, channel_id, slack_client):
         self.logger.info("Finalizing event %s %s", timestamp, restaurant_name)
         # Convert timestamp to appropriate timestamp
         timestamp = self.translator.format_timestamp(timestamp=timestamp)
@@ -334,41 +334,48 @@ class BotApi:
         booker = users[0]
         # Get the user to pay
         payer = users[1] if len(users) > 1 else users[0]
-        # The table was booked the first time the event was finalized, so don't ask for a new booking
-        message_key = "eventRefinalized" if is_refinalization else "eventFinalized"
         # Send the finalization Slack message
         slack_client.send_slack_message(
             channel_id=channel_id,
-            text=self.translator.translate(message_key, user_ids=ids_string, restaurant_name=restaurant_name, time_stamp=timestamp.strftime("%A %d. %B %H:%M"), booker=booker, payer=payer)
+            text=self.translator.translate("eventFinalized", user_ids=ids_string, restaurant_name=restaurant_name, time_stamp=timestamp.strftime("%A %d. %B %H:%M"), booker=booker, payer=payer)
         )
 
-    def send_event_unfinalized(self, timestamp, restaurant_name, slack_ids, channel_id, slack_client):
-        self.logger.info("Unfinalizing event %s %s", timestamp, restaurant_name)
-        # Convert timestamp to appropriate timestamp
-        timestamp = self.translator.format_timestamp(timestamp=timestamp)
-        # Create slack @-id-strings
+    def _join_mentions(self, slack_ids):
+        # "<@a>, <@b> og <@c>"
         users = ['<@%s>' % user for user in slack_ids]
-        ids_string = ", ".join(users)
-        # Send message that the event unfinalized
-        slack_client.send_slack_message(
-            channel_id=channel_id,
-            text=self.translator.translate("eventUnfinalized", user_ids=ids_string, restaurant_name=restaurant_name, time_stamp=timestamp.strftime("%A %d. %B %H:%M"))
-        )
-        # Invite more users for the event
-        self.invite_multiple_if_needed()
+        if len(users) <= 1:
+            return "".join(users)
+        return "%s %s %s" % (", ".join(users[:-1]), self.translator.translate("listConjunction"), users[-1])
 
-    def send_user_withdrew_after_finalization(self, user_id, timestamp, restaurant_name, channel_id, slack_client):
+    def send_user_withdrew_after_finalization(self, user_id, timestamp, restaurant_name, channel_id, slack_client, remaining_user_ids=None, is_first_withdrawal=True):
         self.logger.info("User %s withdrew from event %s %s", user_id, timestamp, restaurant_name)
 
-        timestamp=self.translator.format_timestamp(timestamp=timestamp)
+        timestamp = self.translator.format_timestamp(timestamp=timestamp)
+        time_stamp = timestamp.strftime("%A %d. %B %H:%M")
+
+        if not is_first_withdrawal:
+            text = self.translator.translate("userAlsoWithdrew", user_id=user_id, restaurant_name=restaurant_name, time_stamp=time_stamp)
+        elif remaining_user_ids:
+            text = self.translator.translate("userWithdrewAfterFinalization", user_id=user_id, user_ids=self._join_mentions(remaining_user_ids), restaurant_name=restaurant_name, time_stamp=time_stamp)
+        else:
+            text = self.translator.translate("userWithdrewAfterFinalizationNoRemaining", user_id=user_id, restaurant_name=restaurant_name, time_stamp=time_stamp)
 
         # Send message that the user withdrew
-        slack_client.send_slack_message(
-            channel_id=channel_id,
-            text=self.translator.translate("userWithdrawAfterFinalization", user_id=user_id, restaurant_name=restaurant_name, time_stamp=timestamp.strftime("%A %d. %B %H:%M"))
-        )
+        slack_client.send_slack_message(channel_id=channel_id, text=text)
         # Invite more users for the event
         self.invite_multiple_if_needed()
+
+    def send_user_joined_after_withdrawal(self, user_id, missing_count, timestamp, restaurant_name, channel_id, slack_client):
+        self.logger.info("User %s joined event %s %s after a withdrawal, %s missing", user_id, timestamp, restaurant_name, missing_count)
+
+        timestamp = self.translator.format_timestamp(timestamp=timestamp)
+        joined = self.translator.translate("userJoinedAfterWithdrawal", user_id=user_id, restaurant_name=restaurant_name, time_stamp=timestamp.strftime("%A %d. %B %H:%M"))
+        if missing_count > 0:
+            status = self.translator.translate("eventStillMissingPeople", missing_count=missing_count)
+        else:
+            status = self.translator.translate("eventFullAgain")
+
+        slack_client.send_slack_message(channel_id=channel_id, text="%s %s" % (joined, status))
 
     def auto_reply(self):
         invitations = self.client.get_unanswered_invitations()
